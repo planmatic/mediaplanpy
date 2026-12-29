@@ -1,5 +1,21 @@
 # Changelog
 
+## [v3.0.13] - 2026-12-29
+
+### Changed
+- **Schema v3.0 amendment: line item `location_type` accepts more location types.**
+  The allowed values are now `Country`, `State`, `DMA`, `County`, `Postcode`, `Radius`
+  and `POI`, matching campaign `target_locations[].location_type`. Previously only
+  `Country` and `State` passed schema validation, although the SDK already created,
+  saved, imported and exported line items with other values.
+
+  The bundled definition follows the same amendment in `mediaplanschema`. The schema
+  version stays 3.0, so no workspace upgrade or data migration is needed. SDK 3.0.12
+  and earlier still report the additional values as schema validation errors.
+
+  `location_name` is unchanged: a line item still holds a single location name.
+- Excel export: the Documentation sheet lists the new values for line item Location Type.
+
 ## [v3.0.12] - 2026-09-09
 
 ### Changed
