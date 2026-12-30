@@ -1,5 +1,28 @@
 # Changelog
 
+## [v3.0.15] - 2026-12-30
+
+Combines two lines of development: the Excel round-trip and QA fixes described under
+v3.0.13 and v3.0.14 below, and the location type amendment listed here. The amendment
+was briefly on `main` as v3.0.13 (2026-12-30) before the two were combined, so an
+install from `main` that reports 3.0.13 has the amendment but **not** the v3.0.13 and
+v3.0.14 fixes below. Neither 3.0.13 nor 3.0.14 was published to PyPI: if you are
+upgrading from 3.0.12 or earlier, read the v3.0.14 upgrade notes too.
+
+### Changed
+- **Schema v3.0 amendment: line item `location_type` accepts more location types.**
+  The allowed values are now `Country`, `State`, `DMA`, `County`, `Postcode`, `Radius`
+  and `POI`, matching campaign `target_locations[].location_type`. Previously only
+  `Country` and `State` passed schema validation, although the SDK already created,
+  saved, imported and exported line items with other values.
+
+  The bundled definition follows the same amendment in `mediaplanschema`. The schema
+  version stays 3.0, so no workspace upgrade or data migration is needed. Earlier
+  published SDK versions still report the additional values as schema validation errors.
+
+  `location_name` is unchanged: a line item still holds a single location name.
+- Excel export: the Documentation sheet lists the new values for line item Location Type.
+
 ## [v3.0.14] - 2026-10-10
 
 Fixes from the SDK QA report run against 3.0.11 (`QASDK-20260904-233142`): 30 of its

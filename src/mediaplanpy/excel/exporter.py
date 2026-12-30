@@ -2124,7 +2124,7 @@ def _populate_v3_documentation_sheet(sheet) -> None:
 
         # Location fields (line-item-level targeting, in schema order)
         ("Location Type", "location_type", "Text",
-         "Geographic scope type for the line item targeting (Country or State)", ""),
+         "Geographic scope type for the line item targeting (Country, State, DMA, County, Postcode, Radius or POI)", ""),
         ("Location Name", "location_name", "Text", "Name of the geographic location being targeted", ""),
 
         # Target/format fields (in schema order)

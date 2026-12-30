@@ -195,7 +195,7 @@ MediaPlanPy is a Python SDK for working with media plans that follow the MediaPl
 ## Configuration
 
 **Version Information**
-- Current SDK version: 3.0.14
+- Current SDK version: 3.0.15
 - Current schema version: 3.0
 - Supported major versions: [2, 3]
 

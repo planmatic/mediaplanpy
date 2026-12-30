@@ -29,6 +29,7 @@ from mediaplanpy.excel.importer import (
     import_from_excel,
 )
 from mediaplanpy.models import MediaPlan
+from mediaplanpy.schema import SchemaValidator
 
 SOFFICE = shutil.which("soffice") or shutil.which("libreoffice")
 needs_soffice = pytest.mark.skipif(SOFFICE is None, reason="LibreOffice not installed")
@@ -141,8 +142,8 @@ def _recalculate(path, tmp_path):
     return out_dir / path.name
 
 
-def _roundtrip(tmp_path, recalculate=False):
-    path = _export(tmp_path)
+def _roundtrip(tmp_path, recalculate=False, plan=None):
+    path = _export(tmp_path, plan)
     if recalculate:
         path = _recalculate(path, tmp_path)
     return MediaPlan.from_dict(import_from_excel(str(path))).to_dict()
@@ -180,6 +181,20 @@ class TestLineItemFields:
 
     def test_cost_currency_survives(self, tmp_path):  # B5
         assert _lineitem(_roundtrip(tmp_path), "li_full")["cost_currency"] == "USD"
+
+    @pytest.mark.parametrize(
+        "location_type",
+        ["Country", "State", "DMA", "County", "Postcode", "Radius", "POI"],
+    )
+    def test_lineitem_location_type_survives_and_validates(self, tmp_path, location_type):
+        """v3.0.15: the wider location_type enum works with the v3.0.13 Excel fixes."""
+        plan = _plan_dict()
+        plan["lineitems"][0].update(location_type=location_type, location_name="Boston, MA")
+        result = _roundtrip(tmp_path, plan=plan)
+        assert result["lineitems"][0]["location_type"] == location_type
+        assert result["lineitems"][0]["location_name"] == "Boston, MA"
+        assert "location_type" not in result["lineitems"][1]
+        assert SchemaValidator().validate(result, version="3.0") == []
 
     def test_custom_properties_survive(self, tmp_path):
         assert _lineitem(_roundtrip(tmp_path), "li_full")["custom_properties"] == {"mt_row": 1}
