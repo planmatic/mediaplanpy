@@ -102,6 +102,7 @@ The upgrade process:
 3. **Regenerates Parquet files** for analytics
 4. **Upgrades database schema** (if PostgreSQL enabled):
    - Adds new v3.0 columns
+   - Changes `VARCHAR(255)` columns to `TEXT`, keeping dependent views
    - Preserves all existing data
 5. **Updates workspace settings** to v3.0
 
@@ -234,8 +235,8 @@ mediaplanpy workspace upgrade --workspace_id workspace_stage --execute
 ### Shared Database
 
 When multiple workspaces share a PostgreSQL database:
-- **First workspace**: Performs ALTER TABLE to add v3.0 columns
-- **Subsequent workspaces**: Detect v3.0 schema, skip ALTER TABLE
+- **First workspace**: Performs ALTER TABLE to add v3.0 columns and change text columns
+- **Subsequent workspaces**: Detect the upgraded table, skip ALTER TABLE
 - Each workspace upgrades its own JSON files independently
 
 ### S3 Storage

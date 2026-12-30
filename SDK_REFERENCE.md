@@ -69,7 +69,7 @@ mediaplanpy workspace validate --workspace_id workspace_abc123
 ```
 
 **`mediaplanpy workspace upgrade --workspace_id <id> [--execute]`**
-- **Description**: Upgrades workspace from v2.0 to v3.0
+- **Description**: Upgrades workspace from v2.0 to v3.0, and its database table to what the current SDK creates
 - **Key Use Cases**: Schema migration, version upgrades
 - **Default Behavior**: Dry-run (preview changes without executing)
 - **Parameters**:
@@ -78,7 +78,7 @@ mediaplanpy workspace validate --workspace_id workspace_abc123
   1. Creates automatic backups (JSON files, database tables)
   2. Migrates all media plan JSON files (v2.0 → v3.0)
   3. Regenerates Parquet files for analytics
-  4. Upgrades database schema (if PostgreSQL enabled)
+  4. Upgrades database schema (if PostgreSQL enabled): adds v3.0 columns, changes `VARCHAR` columns to `TEXT` (tables created before v3.0.14) and keeps dependent views
   5. Updates workspace settings to v3.0
 - **Example**:
 ```bash

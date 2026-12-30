@@ -6,7 +6,7 @@ of upgrading a workspace to v3.0, including:
 - File backups (JSON and Parquet)
 - Database table backups
 - Schema migration (v2.0 → v3.0)
-- Database schema upgrades (ALTER TABLE)
+- Database schema upgrades (ALTER TABLE), including VARCHAR to TEXT on v3.0 tables
 - Workspace settings updates
 """
 
@@ -60,7 +60,7 @@ class WorkspaceUpgrader:
         This method implements the complete workspace upgrade process:
         1. Validate workspace is v2.0 (reject v1.0 and below)
         2. Create timestamped backups (JSON, Parquet, Database)
-        3. Upgrade database schema (ALTER TABLE to add v3.0 columns) - BEFORE data migration
+        3. Upgrade database schema (add v3.0 columns, change VARCHAR to TEXT) - BEFORE data migration
         4. Migrate JSON files (v2.0 → v3.0) - save() automatically updates Parquet & Database
         5. Update workspace settings to v3.0
 
@@ -118,7 +118,10 @@ class WorkspaceUpgrader:
 
             # Map validation results to expected fields for CLI display
             result["files_to_migrate"] = validation_result["v2_files_found"]
-            result["database_upgrade_needed"] = self._needs_database_upgrade()
+            database_needs = self._get_database_upgrade_needs()
+            result["database_columns_needed"] = database_needs["columns"]
+            result["database_text_columns_needed"] = database_needs["text_columns"]
+            result["database_upgrade_needed"] = database_needs["columns"] or database_needs["text_columns"] > 0
 
             # Get database record count for this workspace (if database enabled)
             if dry_run and self._should_upgrade_database():
@@ -154,7 +157,8 @@ class WorkspaceUpgrader:
                     "Parquet files": f"{backup_base}/mediaplans/",
                 }
 
-                if result["database_upgrade_needed"]:
+                # The VARCHAR to TEXT change is lossless and transactional, so it has no table backup
+                if result["database_columns_needed"]:
                     db_config = self.workspace_manager.config.get("database", {})
                     table_name = db_config.get("table", "mediaplans")
                     result["backup_info"]["Database table"] = f"[timestamp]_backup_{table_name}"
@@ -244,7 +248,12 @@ class WorkspaceUpgrader:
                         result["database_result"]["records_after"] = final_record_count
 
                         # Data integrity check
-                        if initial_record_count != final_record_count:
+                        text_columns_changed = result["database_result"].get("text_columns_changed", 0)
+                        if text_columns_changed and final_record_count > initial_record_count >= 0:
+                            # Expected: plans that were too long for VARCHAR(255) are saved now
+                            logger.info(f"{final_record_count - initial_record_count} records added that "
+                                        f"previously did not fit the database columns")
+                        elif initial_record_count != final_record_count:
                             warning_msg = f"⚠️  WARNING: Record count changed during upgrade (before: {initial_record_count}, after: {final_record_count})"
                             logger.warning(warning_msg)
                             result["errors"].append(warning_msg)
@@ -881,12 +890,13 @@ class WorkspaceUpgrader:
 
     def _upgrade_database_schema(self, dry_run: bool) -> Dict[str, Any]:
         """
-        Upgrade database schema from v2.0 to v3.0.
+        Upgrade the database table to what the current SDK creates.
 
         Performs:
         1. Detects current database schema version
         2. Adds v3.0 columns using ALTER TABLE
         3. Keeps deprecated v2.0 columns for backward compatibility
+        4. Changes VARCHAR columns to TEXT (tables created before v3.0.14)
 
         Note: Record count tracking is handled at the upgrade() level to cover
         the entire upgrade process, not just schema changes.
@@ -895,13 +905,15 @@ class WorkspaceUpgrader:
             dry_run: If True, don't actually modify database
 
         Returns:
-            Dictionary with upgrade results (schema versions, columns added, errors)
+            Dictionary with upgrade results (schema versions, columns added,
+            columns changed to TEXT, errors)
         """
         result = {
             "upgraded": False,
             "schema_version_before": None,
             "schema_version_after": None,
             "columns_added": 0,
+            "text_columns_changed": 0,
             "errors": []
         }
 
@@ -926,33 +938,39 @@ class WorkspaceUpgrader:
             result["schema_version_before"] = current_version
 
             if current_version == "3.0":
-                logger.info("Database schema is already v3.0 - no upgrade needed")
-                result["upgraded"] = False  # Already at target version
+                logger.info("Database schema is already v3.0 - no columns to add")
                 result["schema_version_after"] = "3.0"
-                return result
-
-            if dry_run:
+            elif dry_run:
                 logger.info(f"[DRY RUN] Would upgrade database from v{current_version} to v3.0")
                 result["upgraded"] = True  # Would be upgraded
                 result["schema_version_after"] = "3.0"
-                return result
+            else:
+                logger.info(f"Upgrading database schema from v{current_version} to v3.0")
+                migration_result = db_backend.migrate_schema_v2_to_v3()
 
-            # Actually upgrade database schema
-            logger.info(f"Upgrading database schema from v{current_version} to v3.0")
+                result["columns_added"] = migration_result.get("columns_added", 0)
+                result["errors"].extend(migration_result.get("errors", []))
 
-            # Call migrate_schema_v2_to_v3 method in database backend
-            migration_result = db_backend.migrate_schema_v2_to_v3()
+                if not migration_result.get("success", False):
+                    result["errors"].append("Database schema migration failed")
+                    logger.error("Database schema migration failed")
+                    return result
 
-            result["columns_added"] = migration_result.get("columns_added", 0)
-            result["errors"].extend(migration_result.get("errors", []))
-
-            if migration_result.get("success", False):
                 result["upgraded"] = True
                 result["schema_version_after"] = "3.0"
                 logger.info(f"Database schema upgraded: {result['columns_added']} columns added")
-            else:
-                result["errors"].append("Database schema migration failed")
-                logger.error("Database schema migration failed")
+
+            # Separate from the version check: v3.0 tables created before SDK v3.0.14 need it too
+            varchar_columns = db_backend.get_varchar_columns()
+            if varchar_columns and dry_run:
+                logger.info(f"[DRY RUN] Would change {len(varchar_columns)} VARCHAR columns to TEXT")
+                result["upgraded"] = True
+            elif varchar_columns:
+                text_result = db_backend.migrate_varchar_to_text()
+                result["text_columns_changed"] = text_result["columns_changed"]
+                result["errors"].extend(text_result["errors"])
+                if text_result["success"]:
+                    result["upgraded"] = True
 
         except ImportError:
             logger.info("Database features not available (psycopg2 not installed)")
@@ -1050,29 +1068,30 @@ class WorkspaceUpgrader:
         except Exception:
             return False
 
-    def _needs_database_upgrade(self) -> bool:
+    def _get_database_upgrade_needs(self) -> Dict[str, Any]:
         """
-        Check if database actually needs upgrading (checks current version).
+        Check what the database table still needs.
 
         Returns:
-            True if database is enabled AND not already at v3.0
+            Dictionary with:
+            - columns: True if v3.0 columns have to be added
+            - text_columns: Number of VARCHAR columns to change to TEXT
         """
+        needs = {"columns": False, "text_columns": 0}
         if not self._should_upgrade_database():
-            return False
+            return needs
 
         try:
             from mediaplanpy.storage.database import PostgreSQLBackend
 
             db_backend = PostgreSQLBackend(self.workspace_manager.get_resolved_config())
 
-            # If table doesn't exist yet, it will be created with v3.0
-            if not db_backend.table_exists():
-                return False
-
-            # Check current version
-            current_version = db_backend.get_table_version()
-            return current_version != "3.0"
+            # If table doesn't exist yet, it will be created up to date
+            if db_backend.table_exists():
+                needs["columns"] = db_backend.get_table_version() != "3.0"
+                needs["text_columns"] = len(db_backend.get_varchar_columns())
 
         except Exception as e:
-            logger.warning(f"Could not determine database version: {e}")
-            return False  # Assume no upgrade needed if can't determine
+            logger.warning(f"Could not determine database upgrade needs: {e}")
+
+        return needs

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mediaplanpy"
-version = "3.0.15"
+version = "3.0.16"
 description = "Python SDK for Media Plan Open Data Standard"
 readme = "README.md"
 authors = [
@@ -98,3 +98,4 @@ where = ["src"]
 [tool.setuptools.package-data]
 "mediaplanpy.workspace" = ["schemas/*.json"]
 "mediaplanpy.schema" = ["definitions/*/*.json"]
+"mediaplanpy.storage" = ["sql/*.sql"]

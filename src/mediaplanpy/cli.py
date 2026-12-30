@@ -735,8 +735,10 @@ def handle_workspace_upgrade(args) -> int:
             db_enabled = db_config.get('enabled', False)
 
             if db_enabled:
-                if result.get('database_upgrade_needed'):
+                if result.get('database_columns_needed'):
                     print(f"   Database: Enabled (v{current_schema} schema)")
+                elif result.get('database_text_columns_needed'):
+                    print(f"   Database: Enabled (v3.0, {result['database_text_columns_needed']} text columns limited to 255 characters)")
                 else:
                     print(f"   Database: Enabled (already v3.0)")
 
@@ -749,7 +751,11 @@ def handle_workspace_upgrade(args) -> int:
 
             if result.get('database_upgrade_needed'):
                 print(f"\n   Database changes:")
-                print(f"   - Add new v3.0 columns (Campaign, LineItem, Meta)")
+                if result.get('database_columns_needed'):
+                    print(f"   - Add new v3.0 columns (Campaign, LineItem, Meta)")
+                if result.get('database_text_columns_needed'):
+                    print(f"   - Change {result['database_text_columns_needed']} columns from VARCHAR to TEXT "
+                          f"(affects every workspace using this table; dependent views are kept)")
                 record_count = result.get('database_record_count')
                 if record_count is not None:
                     print(f"   - Preserve all existing data ({record_count} workspace records)")
@@ -794,14 +800,19 @@ def handle_workspace_upgrade(args) -> int:
             print(f"   Regenerated {result.get('parquet_files_regenerated', 0)} files with v3.0 schema")
 
             print(f"\nStep 4/5: Upgrading database schema...")
+            db_errors = result.get('database_result', {}).get('errors', [])
+            for error in db_errors:
+                print(f"   ERROR: {error}")
             if result.get('database_upgraded'):
                 db_result = result.get('database_result', {})
                 print(f"   Added {db_result.get('columns_added', 0)} new columns")
+                if db_result.get('text_columns_changed'):
+                    print(f"   Changed {db_result['text_columns_changed']} columns from VARCHAR to TEXT")
                 records_before = db_result.get('records_before', 0)
                 records_after = db_result.get('records_after', 0)
                 if records_before == records_after:
                     print(f"   Data integrity verified ({records_after} records preserved)")
-            else:
+            elif not db_errors:
                 # Check if database is enabled
                 db_config = manager.config.get('database', {})
                 db_enabled = db_config.get('enabled', False)
@@ -819,7 +830,10 @@ def handle_workspace_upgrade(args) -> int:
             print(f"\nStep 5/5: Updating workspace settings...")
             print(f"   Workspace settings updated to v3.0")
 
-            print(f"\nUpgrade Complete\n")
+            if db_errors:
+                print(f"\nUpgrade finished, but the database step failed (see step 4)\n")
+            else:
+                print(f"\nUpgrade Complete\n")
 
             print(f"Summary:")
             print(f"   Files migrated: {result.get('json_files_migrated', 0)}")
@@ -831,6 +845,9 @@ def handle_workspace_upgrade(args) -> int:
                 print(f"\nBackups saved to: {result['backups_created']['backup_directory']}")
 
             print(f"Workspace is now compatible with SDK v{__version__}")
+
+            if db_errors:
+                return 1
 
         return 0
 
