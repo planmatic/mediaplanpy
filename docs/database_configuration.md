@@ -214,6 +214,17 @@ If the table is not auto-created:
 - Check that the database user has CREATE TABLE permissions
 - Manually create the table using the schema from SDK documentation
 
+### Value Too Long for Type Character Varying(255)
+
+The table was created by a version before v3.0.14. Change its text columns once, in either way:
+- `mediaplanpy workspace upgrade --workspace_id <id> --execute` (omit `--execute` to preview)
+- Database only: run the packaged SQL file with `psql`, as the table owner or a superuser.
+  Print its path with
+  `python -c "from mediaplanpy.storage.database import VARCHAR_TO_TEXT_SQL_PATH as p; print(p)"`
+
+`media_plans_varchar_check.sql` in the same folder is a read-only check to run before and after.
+Views that use the table are kept. Running it again is harmless.
+
 ### Permission Denied
 
 If you see permission errors:

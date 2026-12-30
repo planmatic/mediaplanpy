@@ -1,5 +1,46 @@
 # Changelog
 
+## [v3.0.16] - 2026-12-30
+
+Adds the PostgreSQL `VARCHAR(255)` -> `TEXT` change, needed by tables created before
+v3.0.14, to the workspace upgrade. v3.0.14 only documented SQL to run by hand, and that
+SQL failed when a view used the table ("cannot alter type of a column used by a view or rule").
+
+### Upgrade notes
+- **Only databases created before v3.0.14 are affected.** Until the change is made, a plan
+  with a text value over 255 characters is saved to files but not to the database.
+  Nothing happens on install or on save: run one of these, once per media plan table.
+  Both are harmless on a table that is already migrated.
+  - `mediaplanpy workspace upgrade --workspace_id <id>` to preview, then add `--execute`.
+    This also backs up and re-saves the workspace's plans, which adds plans to the
+    database that did not fit before.
+  - Database change only: run the packaged SQL file as the table owner or a superuser.
+
+    ```bash
+    python -c "from mediaplanpy.storage.database import VARCHAR_TO_TEXT_SQL_PATH as p; print(p)"
+    psql -d <database> -v schema=public -v table=media_plans -f <path printed above>
+    ```
+
+    `media_plans_varchar_check.sql` in the same folder is a read-only check to run before
+    and after, with the same options.
+- The change takes a brief exclusive lock on the table. It gives up after waiting 10
+  seconds for the lock, and either completes fully or changes nothing.
+
+### Added
+- `workspace upgrade` changes the remaining `VARCHAR` columns to `TEXT`, also on tables that
+  already have the v3.0 columns. Views that use the table, directly or through other
+  views, are recreated with the same definition, owner, grants, options, comments and
+  indexes. `workspace_id` and `workspace_name` stay `VARCHAR(255)`, as in new tables.
+- `storage/sql/media_plans_varchar_to_text.sql` ships with the package. The upgrade runs the same file.
+  `storage/sql/media_plans_varchar_check.sql` shows column types and dependent views (read-only).
+- `PostgreSQLBackend.get_varchar_columns()` and `migrate_varchar_to_text()`.
+- Upgrade results include `database_columns_needed`, `database_text_columns_needed` and
+  `database_result["text_columns_changed"]`.
+
+### Changed
+- `workspace upgrade --execute` prints database errors and exits with code 1 when the
+  database step fails. Before, it printed "Upgrade Complete" and exited with 0.
+
 ## [v3.0.15] - 2026-12-30
 
 Combines two lines of development: the Excel round-trip and QA fixes described under
@@ -33,26 +74,8 @@ SDK-31 (location lists dropped on Excel import) was fixed in v3.0.13.
 - **PostgreSQL: existing tables need a one-time migration (SDK-24).** New tables
   now use `TEXT` for string columns. Tables created by earlier versions keep
   `VARCHAR(255)`, so a plan with a longer string value still fails to insert
-  until the table is migrated. The SDK does **not** alter existing tables itself.
-  Run once per media plan table (defaults: schema `public`, table `media_plans`):
-
-  ```sql
-  DO $$
-  DECLARE r record;
-  BEGIN
-    FOR r IN SELECT column_name FROM information_schema.columns
-             WHERE table_schema = 'public' AND table_name = 'media_plans'
-               AND data_type = 'character varying'
-               AND column_name NOT IN ('workspace_id', 'workspace_name')
-    LOOP
-      EXECUTE format('ALTER TABLE public.media_plans ALTER COLUMN %I TYPE TEXT', r.column_name);
-    END LOOP;
-  END $$;
-  ```
-
-  `VARCHAR` -> `TEXT` needs no table rewrite in PostgreSQL. It does take a brief
-  exclusive lock, and fails if a view depends on the columns (drop and recreate
-  the view around it).
+  until the table is migrated. **Use the upgrade in v3.0.16** (see above). The SQL
+  originally printed here failed when a view used the table, so it was removed.
 - **`SQLQueryError` now derives from `MediaPlanError`** (was `Exception`) (SDK-08).
   An `except MediaPlanError` placed *before* an `except SQLQueryError` now
   catches SQL errors first. Check the order of exception handlers in API layers.

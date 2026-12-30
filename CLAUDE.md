@@ -180,9 +180,15 @@ MediaPlanPy is a Python SDK for working with media plans that follow the MediaPl
 - Database functionality is patched into MediaPlan models when available
 - Use `is_database_available()` to check if database features are accessible
 - String columns are `TEXT` (v3.0.14; were `VARCHAR(255)`, which silently dropped plans with
-  longer values). The SDK never alters an existing table: tables created earlier stay
-  `VARCHAR(255)` until migrated by hand (SQL in CHANGE_LOG v3.0.14). Keep it that way - automatic
-  DDL against shared Stage/Prod databases is a deployment decision, not an SDK side effect.
+  longer values). The SDK never alters an existing table on install, load or save:
+  tables created earlier stay `VARCHAR(255)` until someone runs `workspace upgrade --execute` or
+  the packaged SQL file (v3.0.16). Keep it that way - DDL against shared Stage/Prod databases is
+  a deployment decision, not an SDK side effect.
+- **A release that needs a change to existing tables must ship it**: in `workspace upgrade`, and as
+  a `.sql` file in `storage/sql/` that the upgrade itself runs, so the two can't drift. Account for
+  dependent views: other packages build on `media_plans` (e.g. planmatic_datamart's `v_dm_pacing`).
+- Tests for this need a scratch PostgreSQL and skip without `MEDIAPLANPY_TEST_PG_HOST`
+  (see `tests/integration/test_database_text_migration.py`).
 
 **Error Handling**
 - Custom exception hierarchy in `exceptions.py`
@@ -195,7 +201,7 @@ MediaPlanPy is a Python SDK for working with media plans that follow the MediaPl
 ## Configuration
 
 **Version Information**
-- Current SDK version: 3.0.15
+- Current SDK version: 3.0.16
 - Current schema version: 3.0
 - Supported major versions: [2, 3]
 

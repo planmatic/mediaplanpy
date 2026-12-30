@@ -27,11 +27,15 @@ import os
 import logging
 from typing import Dict, Any, Optional, List, Tuple
 from decimal import Decimal
+from pathlib import Path
 import pandas as pd
 
 from mediaplanpy.exceptions import StorageError, DatabaseError
 
 logger = logging.getLogger("mediaplanpy.storage.database")
+
+# Shipped with the package so it can also be run by hand with psql
+VARCHAR_TO_TEXT_SQL_PATH = Path(__file__).parent / "sql" / "media_plans_varchar_to_text.sql"
 
 class PostgreSQLBackend:
     """
@@ -600,6 +604,86 @@ class PostgreSQLBackend:
 
         except Exception as e:
             error_msg = f"Database schema migration failed: {str(e)}"
+            result["errors"].append(error_msg)
+            logger.error(error_msg)
+
+        return result
+
+    def get_varchar_columns(self) -> List[str]:
+        """
+        List the columns still to be changed from VARCHAR to TEXT.
+
+        Tables created before v3.0.14 have VARCHAR(255) string columns, so a plan
+        with a longer value fails to insert. workspace_id and workspace_name are
+        VARCHAR(255) by design and are not listed.
+
+        Returns:
+            Column names, empty if the table is up to date or doesn't exist.
+
+        Raises:
+            DatabaseError: If the query fails.
+        """
+        try:
+            with self.connect() as conn:
+                with conn.cursor() as cursor:
+                    cursor.execute("""
+                        SELECT column_name
+                        FROM information_schema.columns
+                        WHERE table_schema = %s AND table_name = %s
+                        AND data_type = 'character varying'
+                        AND column_name NOT IN ('workspace_id', 'workspace_name')
+                        ORDER BY ordinal_position
+                    """, (self.schema, self.table_name))
+                    return [row[0] for row in cursor.fetchall()]
+        except Exception as e:
+            raise DatabaseError(f"Failed to check column types: {e}")
+
+    def migrate_varchar_to_text(self) -> Dict[str, Any]:
+        """
+        Change the table's VARCHAR columns to TEXT, keeping dependent views.
+
+        Runs the DO block of the packaged VARCHAR_TO_TEXT_SQL_PATH script. PostgreSQL
+        refuses to change a column that a view reads, so the script saves the views,
+        changes the columns and recreates the views identically. It is one transaction:
+        any failure leaves the database as it was. Running it again is harmless.
+
+        Only call this on an explicit user request (the workspace upgrade does): it
+        takes a brief exclusive lock on a table that workspaces may share.
+
+        Returns:
+            Dictionary with success, columns_changed and errors
+        """
+        result = {"success": False, "columns_changed": 0, "errors": []}
+
+        try:
+            columns = self.get_varchar_columns()
+            if columns:
+                # Everything before the DO block is psql-only syntax
+                script = VARCHAR_TO_TEXT_SQL_PATH.read_text(encoding="utf-8")
+                do_block = script[script.index("\nDO $$"):]
+
+                with self.connect() as conn:
+                    with conn.cursor() as cursor:
+                        cursor.execute(
+                            "SELECT set_config('mediaplanpy.schema', %s, true), "
+                            "set_config('mediaplanpy.table', %s, true)",
+                            (self.schema, self.table_name)
+                        )
+                        cursor.execute(do_block)
+                    conn.commit()
+
+                result["columns_changed"] = len(columns)
+                logger.info(f"Changed {len(columns)} columns of {self.get_full_table_name()} to TEXT")
+
+            result["success"] = True
+
+        except Exception as e:
+            error_msg = (
+                f"Could not change VARCHAR columns to TEXT, nothing was changed: {str(e).strip()} "
+                f"To run this by hand as the table owner or a superuser: "
+                f"psql -d {self.database} -v schema={self.schema} -v table={self.table_name} "
+                f"-f \"{VARCHAR_TO_TEXT_SQL_PATH}\""
+            )
             result["errors"].append(error_msg)
             logger.error(error_msg)
 
