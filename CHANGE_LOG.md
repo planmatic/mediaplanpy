@@ -20,6 +20,9 @@ SQL failed when a view used the table ("cannot alter type of a column used by a 
     python -c "from mediaplanpy.storage.database import VARCHAR_TO_TEXT_SQL_PATH as p; print(p)"
     psql -d <database> -v schema=public -v table=media_plans -f <path printed above>
     ```
+
+    `media_plans_varchar_check.sql` in the same folder is a read-only check to run before
+    and after, with the same options.
 - The change takes a brief exclusive lock on the table. It gives up after waiting 10
   seconds for the lock, and either completes fully or changes nothing.
 
@@ -29,6 +32,7 @@ SQL failed when a view used the table ("cannot alter type of a column used by a 
   views, are recreated with the same definition, owner, grants, options, comments and
   indexes. `workspace_id` and `workspace_name` stay `VARCHAR(255)`, as in new tables.
 - `storage/sql/media_plans_varchar_to_text.sql` ships with the package. The upgrade runs the same file.
+  `storage/sql/media_plans_varchar_check.sql` shows column types and dependent views (read-only).
 - `PostgreSQLBackend.get_varchar_columns()` and `migrate_varchar_to_text()`.
 - Upgrade results include `database_columns_needed`, `database_text_columns_needed` and
   `database_result["text_columns_changed"]`.

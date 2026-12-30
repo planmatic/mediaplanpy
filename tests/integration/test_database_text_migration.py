@@ -36,6 +36,7 @@ def test_sql_file_ships_with_package():
     script = VARCHAR_TO_TEXT_SQL_PATH.read_text(encoding="utf-8")
     assert script.count("\nDO $$") == 1
     assert script.rstrip().endswith("END $$;")
+    assert VARCHAR_TO_TEXT_SQL_PATH.with_name("media_plans_varchar_check.sql").is_file()
 
 
 def backend_for(schema, user=USER):
@@ -147,15 +148,25 @@ class TestVarcharToText:
     def test_sql_file_with_psql(self, old_table):
         add_views(old_table.schema, old_table.role)
         before = views(old_table.schema)
-        command = ["psql", "-h", HOST, "-p", str(PORT), "-U", USER, "-d", DATABASE,
-                   "-v", f"schema={old_table.schema}", "-f", str(VARCHAR_TO_TEXT_SQL_PATH)]
+        psql = ["psql", "-h", HOST, "-p", str(PORT), "-U", USER, "-d", DATABASE,
+                "-v", f"schema={old_table.schema}", "-f"]
+        command = [*psql, str(VARCHAR_TO_TEXT_SQL_PATH)]
+        check = [*psql, str(VARCHAR_TO_TEXT_SQL_PATH.with_name("media_plans_varchar_check.sql")), "-At"]
         env = {**os.environ, "PGPASSWORD": os.environ.get("MEDIAPLANPY_TEST_PG_PASSWORD", "")}
+
+        checked = subprocess.run(check, capture_output=True, text=True, env=env)
+        assert checked.returncode == 0, checked.stderr
+        assert f"character varying|{len(old_table.text_columns) + 2}" in checked.stdout
+        assert all(f"{old_table.schema}.{view}|" in checked.stdout for view in ("v_pacing", "v_nested", "m_plans"))
 
         first = subprocess.run(command, capture_output=True, text=True, env=env)
         assert first.returncode == 0, first.stderr
         assert "3 view(s) restored" in first.stderr
         assert old_table.backend.get_varchar_columns() == []
         assert views(old_table.schema) == before
+
+        checked = subprocess.run(check, capture_output=True, text=True, env=env)
+        assert f"character varying|2\ntext|{len(old_table.text_columns)}" in checked.stdout
 
         second = subprocess.run(command, capture_output=True, text=True, env=env)
         assert second.returncode == 0, second.stderr

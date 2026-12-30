@@ -222,6 +222,7 @@ The table was created by a version before v3.0.14. Change its text columns once,
   Print its path with
   `python -c "from mediaplanpy.storage.database import VARCHAR_TO_TEXT_SQL_PATH as p; print(p)"`
 
+`media_plans_varchar_check.sql` in the same folder is a read-only check to run before and after.
 Views that use the table are kept. Running it again is harmless.
 
 ### Permission Denied
