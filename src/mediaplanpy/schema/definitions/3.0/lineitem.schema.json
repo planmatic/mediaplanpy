@@ -58,7 +58,7 @@
     },
 	"location_type": {
       "type": "string",
-      "enum": ["Country", "State"],
+      "enum": ["Country", "State", "DMA", "County", "Postcode", "Radius", "POI"],
       "description": "Geographic scope type for the line item targeting"
     },
 	"location_name": {

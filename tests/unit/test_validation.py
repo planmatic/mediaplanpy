@@ -316,6 +316,43 @@ class TestV3ArrayStructureValidation:
         assert len(formula_errors) > 0
 
 
+class TestLineItemLocationType:
+    """Line item location_type accepts the same values as campaign target_locations."""
+
+    @staticmethod
+    def _errors_for(fixtures_dir, location_type):
+        import json
+
+        with open(fixtures_dir / "mediaplan_v3_full.json") as f:
+            mediaplan = json.load(f)
+        mediaplan["lineitems"][0]["location_type"] = location_type
+        mediaplan["lineitems"][0]["location_name"] = "Test Location"
+        return SchemaValidator().validate(mediaplan, version="3.0")
+
+    @pytest.mark.parametrize(
+        "location_type",
+        ["Country", "State", "DMA", "County", "Postcode", "Radius", "POI"],
+    )
+    def test_valid_location_types(self, fixtures_dir, location_type):
+        assert self._errors_for(fixtures_dir, location_type) == []
+
+    def test_unknown_location_type_rejected(self, fixtures_dir):
+        errors = self._errors_for(fixtures_dir, "Galaxy")
+        assert any("location_type" in e for e in errors)
+
+    def test_enum_matches_campaign_target_locations(self):
+        from mediaplanpy.schema import SchemaRegistry
+
+        registry = SchemaRegistry()
+        lineitem = registry.load_schema("3.0", "lineitem.schema.json")
+        campaign = registry.load_schema("3.0", "campaign.schema.json")
+        location = campaign["properties"]["target_locations"]["items"]["properties"]
+        assert (
+            lineitem["properties"]["location_type"]["enum"]
+            == location["location_type"]["enum"]
+        )
+
+
 class TestDeprecatedFieldWarnings:
     """Test validation warnings for deprecated v2.0 fields."""
 
