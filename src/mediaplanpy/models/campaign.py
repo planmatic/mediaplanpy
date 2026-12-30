@@ -29,7 +29,7 @@ class Campaign(BaseModel):
     name: str = Field(..., description="Name of the campaign")
     start_date: date = Field(..., description="Start date of the campaign")
     end_date: date = Field(..., description="End date of the campaign")
-    budget_total: Decimal = Field(..., description="Total budget amount for the campaign")
+    budget_total: Decimal = Field(..., description="Total budget amount for the campaign. Independent of the line items: sum(lineitems[].cost_total) may be lower or higher, and neither is derived from the other")
 
     # Optional field (not required per v3.0 schema)
     objective: Optional[str] = Field(None, description="Objective of the campaign")
@@ -195,9 +195,9 @@ class Campaign(BaseModel):
         """
         errors = super().validate_model()
 
-        # Validate objective
-        lower_objective = self.objective.lower()
-        if not any(obj in lower_objective for obj in self.VALID_OBJECTIVES):
+        # Validate objective (optional - None is its default)
+        lower_objective = self.objective.lower() if self.objective else None
+        if lower_objective is not None and not any(obj in lower_objective for obj in self.VALID_OBJECTIVES):
             errors.append(
                 f"Objective '{self.objective}' does not contain any recognized terms. "
                 f"Recognized terms include: {', '.join(self.VALID_OBJECTIVES)}"

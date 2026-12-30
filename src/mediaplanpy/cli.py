@@ -29,6 +29,31 @@ from mediaplanpy.exceptions import MediaPlanError
 # =============================================================================
 
 
+def _normalize_schema_version(version: Any) -> str:
+    """Schema version in bare "X.Y" form, for comparing against __schema_version__.
+
+    Plans store meta.schema_version as "v3.0" (models/JSON) or "3.0" (Parquet,
+    database, Excel import); both mean the same version. Unparseable values are
+    returned unchanged so they still show up, and count as not current.
+    """
+    from mediaplanpy.schema.version_utils import normalize_version
+    try:
+        return normalize_version(str(version))
+    except Exception:
+        return str(version)
+
+
+def _plan_files(base_path, extension: str) -> List[Path]:
+    """Media plan files of one extension in a local workspace.
+
+    Plans are written to <base_path>/mediaplans/; <base_path> itself is also
+    scanned for plans saved by older SDK versions.
+    """
+    base_path = Path(base_path)
+    return (sorted((base_path / "mediaplans").glob(f"*.{extension}"))
+            + sorted(base_path.glob(f"*.{extension}")))
+
+
 def format_currency(amount: float, currency: str = "USD") -> str:
     """Format currency with thousand separators."""
     if currency:
@@ -142,8 +167,10 @@ def setup_argparse() -> argparse.ArgumentParser:
     )
     create_parser.add_argument(
         "--path",
-        default="./workspace.json",
-        help="Path to create workspace.json (default: ./workspace.json)"
+        default=None,
+        help="Path of the workspace settings file to create "
+             "(default: <workspace directory>/<workspace_id>_settings.json, "
+             "where the workspace directory is ~/mediaplanpy)"
     )
     create_parser.add_argument(
         "--name",
@@ -314,8 +341,9 @@ def handle_workspace_create(args) -> int:
         # Convert database string to boolean
         database_enabled = args.database == "true"
 
-        # Check if file exists without --force
-        if Path(args.path).exists() and not args.force:
+        # Check if file exists without --force. With no --path the file name
+        # contains a freshly generated workspace_id, so it cannot exist yet.
+        if args.path and Path(args.path).exists() and not args.force:
             print_error(
                 "File already exists",
                 f"Workspace settings file already exists: {args.path}",
@@ -335,8 +363,8 @@ def handle_workspace_create(args) -> int:
 
         # Create with specified configuration
         workspace_id, settings_path = manager.create(
-            settings_path_name=str(Path(args.path).parent) if args.path != "./workspace.json" else None,
-            settings_file_name=Path(args.path).name if args.path != "./workspace.json" else None,
+            settings_path_name=str(Path(args.path).parent) if args.path else None,
+            settings_file_name=Path(args.path).name if args.path else None,
             overwrite=args.force,
             workspace_settings=workspace_settings
         )
@@ -359,16 +387,10 @@ def handle_workspace_create(args) -> int:
 
         # Configure database
         if database_enabled:
-            config['database'] = {
-                'enabled': True,
-                'host': 'localhost',
-                'port': 5432,
-                'database': 'mediaplan_db',
-                'user': 'postgres',
-                'password': '',
-                'table': 'mediaplans',
-                'schema': 'public'
-            }
+            # Keep the template's database block - it has the keys
+            # PostgreSQLBackend reads (table_name, username, password_env_var).
+            # Never write a password into the settings file.
+            config.setdefault('database', {})['enabled'] = True
 
         # Save updated configuration
         with open(settings_path, 'w') as f:
@@ -461,8 +483,8 @@ def handle_workspace_settings(args) -> int:
             print(f"   Host: {db_config.get('host', 'Unknown')}")
             print(f"   Port: {db_config.get('port', 5432)}")
             print(f"   Database: {db_config.get('database', 'Unknown')}")
-            print(f"   Table: {db_config.get('table', 'mediaplans')}")
-            print(f"   User: {db_config.get('user', 'Unknown')}")
+            print(f"   Table: {db_config.get('table_name', 'media_plans')}")
+            print(f"   User: {db_config.get('username', 'Unknown')}")
             print(f"   Schema: {db_config.get('schema', 'public')}")
             print(f"   SSL: {db_config.get('ssl', False)}")
         else:
@@ -527,7 +549,7 @@ def handle_workspace_validate(args) -> int:
         print(f"   {str(e)}")
         print(f"\n[7/7] Overall status: ❌ FAIL (1 failure)\n")
         print(f"Workspace has validation errors. Please address failures above.")
-        return 1
+        return 3  # same exit code as every other command for "workspace not found"
     except Exception as e:
         print(f"Workspace: {args.workspace_id}\n")
         print(f"[1/7] Workspace settings file: ❌ FAIL")
@@ -637,11 +659,11 @@ def handle_workspace_validate(args) -> int:
                     if db_backend.table_exists():
                         print(f"\n[6/7] Database connection: ✅ PASS")
                         print(f"   Connected to postgresql://{db_config.get('host')}:{db_config.get('port')}/{db_config.get('database')}")
-                        print(f"   Table '{db_config.get('table', 'mediaplans')}' exists")
+                        print(f"   Table '{db_config.get('table_name', 'media_plans')}' exists")
                     else:
                         print(f"\n[6/7] Database connection: ⚠️  WARNING")
                         print(f"   Connected to postgresql://{db_config.get('host')}:{db_config.get('port')}/{db_config.get('database')}")
-                        print(f"   Table '{db_config.get('table', 'mediaplans')}' does not exist")
+                        print(f"   Table '{db_config.get('table_name', 'media_plans')}' does not exist")
                         print(f"   Will be created automatically on first use")
                 else:
                     print(f"\n[6/7] Database connection: ❌ FAIL")
@@ -892,12 +914,12 @@ def handle_workspace_statistics(args) -> int:
 
             if Path(base_path).exists():
                 # Count JSON files
-                json_files = list(Path(base_path).glob('*.json'))
+                json_files = _plan_files(base_path, 'json')
                 json_count = len(json_files)
                 json_size = sum(f.stat().st_size for f in json_files if f.is_file()) / (1024 * 1024)
 
                 # Count Parquet files
-                parquet_files = list(Path(base_path).glob('*.parquet'))
+                parquet_files = _plan_files(base_path, 'parquet')
                 parquet_count = len(parquet_files)
                 parquet_size = sum(f.stat().st_size for f in parquet_files if f.is_file()) / (1024 * 1024)
 
@@ -961,7 +983,7 @@ def handle_workspace_statistics(args) -> int:
         # Check if upgrade available
         from mediaplanpy import __schema_version__
         current_schema = __schema_version__
-        if schema_version != current_schema:
+        if _normalize_schema_version(schema_version) != current_schema:
             print(f"   Upgrade available: Yes (to v{current_schema})")
         else:
             print(f"   Upgrade available: No")
@@ -1034,7 +1056,7 @@ def handle_workspace_version(args) -> int:
             base_path = Path(resolved_config['storage']['local']['base_path'])
 
             if base_path.exists():
-                json_files = list(base_path.glob('*.json'))
+                json_files = _plan_files(base_path, 'json')
                 total_files = len(json_files)
 
                 print(f"   Total files: {total_files}")
@@ -1046,7 +1068,8 @@ def handle_workspace_version(args) -> int:
                         try:
                             with open(json_file, 'r') as f:
                                 data = json.load(f)
-                                version = data.get('meta', {}).get('schema_version', 'unknown')
+                                version = _normalize_schema_version(
+                                    data.get('meta', {}).get('schema_version', 'unknown'))
                                 version_counts[version] = version_counts.get(version, 0) + 1
                         except Exception:
                             version_counts['error'] = version_counts.get('error', 0) + 1
@@ -1084,12 +1107,11 @@ def handle_workspace_version(args) -> int:
 
                 if db_backend.test_connection():
                     print(f"   Enabled: Yes")
-                    table_name = db_config.get('table', 'mediaplans')
-                    print(f"   Table name: {table_name}")
+                    print(f"   Table name: {db_backend.get_full_table_name()}")
 
                     # Get database schema version
                     try:
-                        db_schema_version = db_backend.get_table_version()
+                        db_schema_version = _normalize_schema_version(db_backend.get_table_version())
                         print(f"   Schema version: v{db_schema_version}")
 
                         if db_schema_version == __schema_version__:
@@ -1099,23 +1121,21 @@ def handle_workspace_version(args) -> int:
                     except AttributeError:
                         print(f"   Schema version: Unable to determine")
 
-                    # Count records by schema version
+                    # Count rows by schema version (one row per line item)
                     try:
-                        # Query records grouped by schema version
-                        query = f"""
-                            SELECT "meta.schema_version", COUNT(*) as count
-                            FROM {table_name}
-                            GROUP BY "meta.schema_version"
-                            ORDER BY "meta.schema_version" DESC
-                        """
-                        result = db_backend.execute_query(query)
+                        distribution = db_backend.get_version_statistics()["version_distribution"]
+                        db_version_counts = {}
+                        for version, count in distribution.items():
+                            version = _normalize_schema_version(version)
+                            db_version_counts[version] = db_version_counts.get(version, 0) + count
+                        result = sorted(db_version_counts.items(), reverse=True)
 
                         if result:
-                            total_records = sum(row[1] for row in result)
-                            print(f"\n   Records by schema version:")
+                            total_records = sum(count for _, count in result)
+                            print(f"\n   Rows by schema version:")
                             for version, count in result:
                                 pct = (count / total_records * 100) if total_records > 0 else 0
-                                print(f"   v{version}: {count:,} records ({pct:.0f}%)")
+                                print(f"   v{version}: {count:,} rows ({pct:.0f}%)")
 
                             # Status
                             if len(result) == 1 and result[0][0] == __schema_version__:
@@ -1142,7 +1162,7 @@ def handle_workspace_version(args) -> int:
         all_current = True
 
         # Check workspace config
-        if workspace_schema != __schema_version__:
+        if _normalize_schema_version(workspace_schema) != __schema_version__:
             all_current = False
 
         # Check JSON files (if we scanned them)
@@ -1239,11 +1259,13 @@ def handle_list_campaigns(args) -> int:
             for _, row in campaigns_df.iterrows():
                 campaign_id = row.get('campaign_id', 'N/A')
                 campaign_name = row.get('campaign_name', 'N/A')
-                budget = row.get('budget_total', 0)
-                currency = row.get('budget_currency', 'USD')
-                start_date = row.get('start_date', 'N/A')
-                end_date = row.get('end_date', 'N/A')
-                plan_count = row.get('mediaplan_count', 0)
+                # Column names as returned by WorkspaceManager.list_campaigns()
+                budget = row.get('campaign_budget_total', 0)
+                currency = row.get('campaign_budget_currency') or 'USD'
+                start_date = row.get('campaign_start_date', 'N/A')
+                end_date = row.get('campaign_end_date', 'N/A')
+                plan_count = row.get('stat_media_plan_count', 0)
+                budget = float(budget) if budget is not None and budget == budget else 0  # None/NaN -> 0
 
                 # Format budget
                 budget_str = format_currency(budget, currency)
@@ -1350,12 +1372,13 @@ def handle_list_mediaplans(args) -> int:
             rows = []
 
             for _, row in mediaplans_df.iterrows():
-                mediaplan_id = row.get('mediaplan_id', 'N/A')
-                created_by = row.get('created_by_name', 'N/A')
-                created_at = row.get('created_at', 'N/A')
+                # Column names as returned by WorkspaceManager.list_mediaplans()
+                mediaplan_id = row.get('meta_id', 'N/A')
+                created_by = row.get('meta_created_by_name', 'N/A')
+                created_at = row.get('meta_created_at', 'N/A')
                 campaign_name = row.get('campaign_name', 'N/A')
-                schema_version = row.get('schema_version', 'N/A')
-                lineitem_count = row.get('lineitem_count', 0)
+                schema_version = str(row.get('meta_schema_version', 'N/A')).lstrip('v')
+                lineitem_count = row.get('stat_lineitem_count', 0)
 
                 # Format created_at
                 created_str = str(created_at)[:19] if created_at != 'N/A' else 'N/A'

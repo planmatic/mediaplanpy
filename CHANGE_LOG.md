@@ -1,6 +1,13 @@
 # Changelog
 
-## [v3.0.13] - 2026-12-29
+## [v3.0.15] - 2026-12-30
+
+Combines two lines of development: the Excel round-trip and QA fixes described under
+v3.0.13 and v3.0.14 below, and the location type amendment listed here. The amendment
+was briefly on `main` as v3.0.13 (2026-12-30) before the two were combined, so an
+install from `main` that reports 3.0.13 has the amendment but **not** the v3.0.13 and
+v3.0.14 fixes below. Neither 3.0.13 nor 3.0.14 was published to PyPI: if you are
+upgrading from 3.0.12 or earlier, read the v3.0.14 upgrade notes too.
 
 ### Changed
 - **Schema v3.0 amendment: line item `location_type` accepts more location types.**
@@ -10,11 +17,220 @@
   saved, imported and exported line items with other values.
 
   The bundled definition follows the same amendment in `mediaplanschema`. The schema
-  version stays 3.0, so no workspace upgrade or data migration is needed. SDK 3.0.12
-  and earlier still report the additional values as schema validation errors.
+  version stays 3.0, so no workspace upgrade or data migration is needed. Earlier
+  published SDK versions still report the additional values as schema validation errors.
 
   `location_name` is unchanged: a line item still holds a single location name.
 - Excel export: the Documentation sheet lists the new values for line item Location Type.
+
+## [v3.0.14] - 2026-10-10
+
+Fixes from the SDK QA report run against 3.0.11 (`QASDK-20260904-233142`): 30 of its
+46 findings. Findings left open are listed at the end with the reason.
+SDK-31 (location lists dropped on Excel import) was fixed in v3.0.13.
+
+### Upgrade notes - read before deploying
+- **PostgreSQL: existing tables need a one-time migration (SDK-24).** New tables
+  now use `TEXT` for string columns. Tables created by earlier versions keep
+  `VARCHAR(255)`, so a plan with a longer string value still fails to insert
+  until the table is migrated. The SDK does **not** alter existing tables itself.
+  Run once per media plan table (defaults: schema `public`, table `media_plans`):
+
+  ```sql
+  DO $$
+  DECLARE r record;
+  BEGIN
+    FOR r IN SELECT column_name FROM information_schema.columns
+             WHERE table_schema = 'public' AND table_name = 'media_plans'
+               AND data_type = 'character varying'
+               AND column_name NOT IN ('workspace_id', 'workspace_name')
+    LOOP
+      EXECUTE format('ALTER TABLE public.media_plans ALTER COLUMN %I TYPE TEXT', r.column_name);
+    END LOOP;
+  END $$;
+  ```
+
+  `VARCHAR` -> `TEXT` needs no table rewrite in PostgreSQL. It does take a brief
+  exclusive lock, and fails if a view depends on the columns (drop and recreate
+  the view around it).
+- **`SQLQueryError` now derives from `MediaPlanError`** (was `Exception`) (SDK-08).
+  An `except MediaPlanError` placed *before* an `except SQLQueryError` now
+  catches SQL errors first. Check the order of exception handlers in API layers.
+- **`schema.get_schema_bundle()` raises `FileNotFoundError` for an unsupported
+  version** instead of returning `{}` (SDK-41). This is the same exception
+  `get_schema()` already raised for that case.
+- **v2.0 plans are now really migrated by `MediaPlan.load()`** (SDK-22): you get
+  `target_audiences`/`target_locations` arrays instead of a plan stamped v3.0
+  that still had v2.0 flat fields.
+
+### Fixed - P1
+- **SDK-01** CLI `list campaigns` / `list mediaplans` table output read
+  unprefixed column names that the query layer does not return. Every row
+  showed `$0`, `N/A` and zero counts. The `--format json` output was always correct.
+- **SDK-02** `workspace create --database true` wrote `table`/`user`/`password`,
+  but the backend reads `table_name`/`username`/`password_env_var`, and it wrote
+  the password inline. It now enables the template's database block, which has
+  the right keys and passes the password through an environment variable. The
+  CLI `settings`/`validate` output reads the right keys too.
+- **SDK-22** `MediaPlan.load()` bumped a v2.0 plan's `schema_version` before
+  `from_dict()` ran, so the v2 -> v3 migration was skipped. It no longer does.
+- **SDK-23** `set_metric_value(recalculate_dependents=True)` back-solved
+  coefficients for direct dependents only, so metrics two or more steps
+  downstream recalculated to 0. It now covers every metric downstream.
+- **SDK-24** String database columns are now `TEXT` (see upgrade notes).
+- **SDK-25** `campaign.budget_currency` and `lineitems[].cost_currency` carry
+  `"pattern": "^[A-Za-z]{3}$"` in the bundled schema, matching what the models
+  enforce. A document `schema.validate()` accepts no longer fails on import.
+
+### Fixed - P2/P3
+- **SDK-05** `Campaign.validate_model()` no longer crashes when `objective` is unset.
+- **SDK-07** `MediaPlanNotFoundError`, `SQLQueryError`, `UnsupportedVersionError`
+  and `VersionCompatibilityError` are exported from the package root.
+- **SDK-12** `MediaPlan.delete()` results include `success` (always a bool).
+- **SDK-16** `delete_lineitem()` docstring corrected. `validate` defaults to
+  False and has no effect. The placeholder that could only crash was removed.
+- **SDK-17** `workspace validate` exits 3 on a missing workspace, like every
+  other command.
+- **SDK-19** The extras `database`, `s3`, `gdrive`, `excel` and `parquet` now
+  exist, so the documented `pip install "mediaplanpy[database]"` works. The
+  mandatory dependencies are unchanged.
+- **SDK-20** `SDK_REFERENCE.md` documents the full exception hierarchy and
+  `archive(allow_current=...)`.
+- **SDK-26** `workspace/loader.py` raises the exported `WorkspaceInactiveError`
+  / `FeatureDisabledError` instead of its own same-named copies. They can still
+  be imported from the loader module.
+- **SDK-27** `select_metric_formula()` on a new custom metric stores a
+  `CustomMetricConfig` rather than a bare dict, which had broken every
+  Dictionary reader.
+- **SDK-32** On Excel import, a `constant` formula no longer inherits the
+  previous metric's `parameter1`/`parameter2`.
+- **SDK-33** `SchemaManager.get_schema()` / `get_all_schemas()` /
+  `validate_against_schema()` default to the current schema version (were "2.0").
+- **SDK-34** `SchemaManager.validate_against_schema(..., "mediaplan")` resolves
+  cross-file references and returns a bool. Before, it raised an unresolvable-reference error.
+- **SDK-35** `get_format_handler_instance("plan.txt")` raised `NameError`;
+  it now raises the documented `ValueError`.
+- **SDK-36** CLI `workspace statistics` / `workspace version` count plans under
+  `mediaplans/` as well as the base folder. Before, `version` reported "fully
+  upgraded" without opening a single plan.
+- **SDK-37** `WorkspaceManager.load(workspace_path=...)` raises
+  `WorkspaceValidationError` unwrapped. It subclasses `WorkspaceError`, so
+  existing handlers still catch it.
+- **SDK-38** The workspace upgrade skips the database when `database.enabled` is
+  false, instead of reporting errors on successful upgrades.
+- **SDK-39** `Dictionary.is_field_enabled()` always returns a bool.
+- **SDK-40** `list_campaigns()` no longer returns the SQL helper column
+  `meta_is_current_sort`.
+- **SDK-42** `load_schema("dictionary.schema.json")` works. Before, it failed
+  on a filename `load_all_schemas()` itself returns.
+- **SDK-44** Schema not-found messages name `<version>/<file>` instead of the
+  absolute install path, since they can reach API clients.
+- **SDK-45** `workspace create --path` help text now states the real default
+  location, and an explicit `--path ./workspace.json` is honoured. Before,
+  it was the one value the CLI ignored.
+- **SDK-46** `migrate_media_plan()` defaults to the current schema version.
+  Before, it read a setting that `load()` deletes.
+
+### Fixed - found in QA of this release
+- **SDK-47** (P2, regression from the SDK-36 fix) Once `workspace version`
+  could find plan files, it compared their `meta.schema_version` verbatim. Plans
+  store `"v3.0"`, so a fully current workspace printed `vv3.0: 4 files`, reported
+  "Files need migration" / "partially upgraded" and recommended a pointless
+  `workspace upgrade`. Plan, database and workspace versions are now normalised
+  to `X.Y` before being compared or printed. In the same handler, the database
+  branch read the old `table` key (missed by the SDK-02 fix) and called a query
+  method that does not exist, so it always printed "Could not query record
+  versions". It now uses `get_version_statistics()`, which reports rows (one per
+  line item) by normalised version.
+
+### Left open
+- **SDK-21** Mitigated in v3.0.13 by `ExcelFormulaCacheWarning`. A full fix
+  (recompute formula columns on import) is still open.
+- **SDK-04** The schema allows formula types beyond the built-in ones, so
+  raising on an unknown type could break apps that use them.
+- **SDK-06** This would change the exception type surfaced on import error paths.
+- **SDK-09** CTE support in the SQL safety check affects workspace isolation
+  and needs its own design.
+- **SDK-10, SDK-11** `load()` write-back and `save()` swallowing Parquet or
+  database failures both change behaviour callers depend on. SDK-46 removes the
+  practical harm of SDK-10.
+- **SDK-13, SDK-14, SDK-15** Each would reject plans that load today.
+- **SDK-03, SDK-28, SDK-29, SDK-30** These need a product decision (gdrive), or
+  belong in a separate Excel validator/format-handler cleanup.
+- **SDK-18** `--workspace_path` is a new CLI feature.
+- **SDK-43** The unused exception classes stay importable. They are marked as
+  reserved in `SDK_REFERENCE.md`.
+
+## [v3.0.13] - 2026-10-10
+
+Excel round-trip fidelity. A Mediatools -> Planmatic round-trip test (JSON import,
+Excel export, edit, Excel re-import) found the Excel cycle lossless only at
+line-item level: plan- and campaign-level data (including the identifiers that
+tie a plan back to its source system) were lost after one edit cycle. A
+full-field round trip of every schema field confirmed the findings below and
+found nothing else lost.
+
+### Fixed
+- **`meta.custom_properties` and `campaign.custom_properties` dropped on Excel import.**
+  The exporter labelled the row `Custom Properties:`; the importer only read
+  `Custom Properties (JSON):`. The exporter now writes the `(JSON)` label and the
+  importer accepts both.
+- **`campaign.target_locations[].location_list` and `exclusion_list` dropped.**
+  The exporter wrote headers `Location List` / `Exclusion List` with comma-joined
+  values; the importer expected `... (JSON)` headers with JSON arrays, so the columns
+  were never read. Comma-joining was also lossy (`"Los Angeles, CA"`). The exporter
+  now writes JSON arrays under `(JSON)` headers; the importer accepts both header
+  forms, parses JSON first and falls back to comma-splitting for hand-typed cells.
+- **`lineitems[].cost_currency` dropped.** Every line-item field starting with
+  `cost_`/`metric_` was coerced with `float()`, and `float("USD")` failed silently.
+  `cost_currency` is now read as a string.
+- **`metric_formulas` entries and keys dropped.** The importer rebuilt
+  `metric_formulas` from sheet values and discarded the `Metric Formulas (JSON)`
+  column, losing formulas on metrics the rebuild does not cover
+  (`metric_audience_size`, `metric_max_daily_spend`, `metric_max_daily_impressions`),
+  formulas whose coefficient could not be recomputed, and keys with no sheet column
+  (`comments`, `parameter3`). Rebuilt coefficients/parameters are now merged over
+  the JSON column: the sheet still wins for what it carries (that is where users
+  edit), and everything else is kept.
+- **Fields absent on a line item came back as `0.0`.** When any line item has a
+  cost or metric field, every row gets that column, and its formula evaluated to 0
+  on rows that never had the field, making "absent" and "zero" indistinguishable.
+  For absent fields the exporter now leaves the `%` / coefficient cell blank, and
+  the formulas are wrapped as `=IF(x="","",...)` so they evaluate to blank; the
+  importer treats a blank result as absent. Filling in the blank cell in Excel
+  still drives the formula as before.
+- **Unconfigured dictionary slots added on import.** The Dictionary sheet lists
+  every custom slot, writing unconfigured ones as `disabled` with no caption; the
+  importer turned each into a `{"status": "disabled", "caption": ""}` entry. Such
+  rows are now skipped (they mean the same as absent).
+
+### Added
+- **`ExcelFormulaCacheWarning`** (exported from `mediaplanpy.excel`). The importer
+  reads cached formula results, because openpyxl cannot evaluate formulas. A workbook
+  exported by this SDK, or edited and saved by a script (openpyxl drops every cached
+  value on save), has none until a spreadsheet engine opens and saves it, and every
+  formula-driven column then imports as blank. The importer now emits this warning
+  (via `warnings.warn` and the logger) when a workbook has formula cells and none
+  of them has a cached value. Callers can escalate it with
+  `warnings.simplefilter("error", ExcelFormulaCacheWarning)`.
+
+### Changed
+- Schema description clarifications in the bundled v3.0 definitions (to be mirrored
+  upstream in mediaplanschema):
+  - `campaign.budget_total` is the campaign's budget envelope, independent of the
+    line items; `sum(lineitems[].cost_total)` may be lower or higher, and neither is
+    derived from the other.
+  - `metric_formulas.*.coefficient`: for `cost_per_unit` the coefficient is the cost
+    of ONE unit - for `metric_impressions`, cost per single impression (CPM / 1000),
+    not the CPM. The Excel export's "Cost per 1000 Impressions" column multiplies by
+    1000 for display only. Storing a CPM directly produces a 1000x error in impressions.
+
+### Known behaviour (documented, unchanged)
+- `meta.schema_version`: models and JSON write `"v3.0"`; Parquet, database rows and
+  the Excel import write `"3.0"`. Every SDK reader accepts both, so consumers
+  comparing the string should normalise it (e.g. strip a leading `v`).
+- An Excel import adds an explicit `metric_formulas` entry for each metric with a
+  value. This is needed: a coefficient edited in the sheet can only be stored on the line item.
 
 ## [v3.0.12] - 2026-09-09
 
